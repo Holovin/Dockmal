@@ -65,6 +65,18 @@ jobs:
         if: steps.meta.outputs.build == 'true'
         run: bash build.sh
 
+      - name: Check the bundled app version
+        if: steps.meta.outputs.build == 'true'
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        shell: bash
+        run: |
+          reported="$(build/Dockmal.app/Contents/MacOS/Dockmal --check | sed -n '1p')"
+          if [[ "$reported" != "Dockmal $VERSION" ]]; then
+            echo "Expected Dockmal $VERSION, got '$reported'." >&2
+            exit 1
+          fi
+
       - name: Run packaging tests
         if: steps.meta.outputs.build == 'true'
         run: bash Tests/build-script-tests.sh
@@ -82,7 +94,7 @@ jobs:
 
       - name: Publish DMG to GitHub Releases
         if: steps.meta.outputs.build == 'true'
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
           # Creates the tag on the commit that was built, if it does not exist yet.

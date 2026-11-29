@@ -2,7 +2,7 @@ import AppKit
 import ApplicationServices
 import os.log
 
-enum FilterStatus {
+enum FilterStatus: Equatable {
     case active
     case stopped
     case failed(String)
@@ -74,7 +74,7 @@ final class EventFilter {
     }
 
     func start() {
-        let thread = Thread { [self] in run() }
+        let thread = Thread { [self] in runSession(runTap) }
         thread.name = "Dockmal.events"
         thread.start()
     }
@@ -99,8 +99,27 @@ final class EventFilter {
         }
     }
 
-    private func emit(_ status: FilterStatus) {
-        DispatchQueue.main.async { [report] in report(status) }
+    // A stop can arrive after the worker exits but before the main queue receives
+    // its result. Resolve it on delivery, after the tap has released its resources.
+    func runSession(_ runTap: () -> String) {
+        let failureMessage = runTap()
+        lock.lock()
+        workerRunLoop = nil
+        lock.unlock()
+        DispatchQueue.main.async { [self] in
+            lock.lock()
+            let wasStopped = stopping
+            lock.unlock()
+            report(wasStopped ? .stopped : .failed(failureMessage))
+        }
+    }
+
+    private func enableTapIfRunning(_ tap: CFMachPort) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !stopping else { return false }
+        CGEvent.tapEnable(tap: tap, enable: true)
+        return true
     }
 
     private func emitFeedback(_ event: ClickFeedback, expectedConfiguration: UInt64? = nil) {
@@ -131,7 +150,7 @@ final class EventFilter {
         }
     }
 
-    private func run() {
+    private func runTap() -> String {
         let kinds: [CGEventType] = [.leftMouseDown, .leftMouseUp, .leftMouseDragged,
                                    .rightMouseDown, .otherMouseDown, .scrollWheel, .flagsChanged]
         let mask = kinds.reduce(CGEventMask(0)) { $0 | (CGEventMask(1) << $1.rawValue) }
@@ -143,39 +162,31 @@ final class EventFilter {
             let filter = Unmanaged<EventFilter>.fromOpaque(context).takeUnretainedValue()
             return filter.handle(proxy: proxy, type: type, event: event)
         }, userInfo: pointer) else {
-            emit(.failed("Could not enable click filtering. Check Accessibility permission."))
-            return
+            return "Could not enable click filtering. Check Accessibility permission."
         }
         tap = newTap
         guard let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, newTap, 0) else {
             CFMachPortInvalidate(newTap)
             tap = nil
-            emit(.failed("Could not start click filtering."))
-            return
+            return "Could not start click filtering."
         }
         let loop = CFRunLoopGetCurrent()!
         lock.lock()
         workerRunLoop = loop
-        let shouldStop = stopping
         lock.unlock()
-        if !shouldStop {
-            CFRunLoopAddSource(loop, source, .commonModes)
-            CGEvent.tapEnable(tap: newTap, enable: true)
-            emit(.active)
+        CFRunLoopAddSource(loop, source, .commonModes)
+        if enableTapIfRunning(newTap) {
+            DispatchQueue.main.async { [report] in report(.active) }
             CFRunLoopRun()
-            CFRunLoopRemoveSource(loop, source, .commonModes)
         }
+        CFRunLoopRemoveSource(loop, source, .commonModes)
         CGEvent.tapEnable(tap: newTap, enable: false)
         CFMachPortInvalidate(newTap)
         tap = nil
         savedDown = nil
         gate.reset()
         emitFeedback(.hide)
-        lock.lock()
-        workerRunLoop = nil
-        let wasStopped = stopping
-        lock.unlock()
-        if wasStopped { emit(.stopped) }
+        return "Click filtering paused. Choose Retry."
     }
 
     private func handle(proxy: CGEventTapProxy, type: CGEventType,
@@ -195,12 +206,11 @@ final class EventFilter {
             let now = ProcessInfo.processInfo.systemUptime
             timeoutCount = now - lastTimeout > 10 ? 1 : timeoutCount + 1
             lastTimeout = now
-            if type == .tapDisabledByTimeout, timeoutCount < 3, AXIsProcessTrusted(), let tap {
-                os_log("Dockmal: event tap timed out; resetting gesture and reenabling")
-                CGEvent.tapEnable(tap: tap, enable: true)
-            } else {
-                emit(.failed("Click filtering paused. Choose Retry."))
-                CFRunLoopStop(CFRunLoopGetCurrent())
+            if type == .tapDisabledByTimeout, timeoutCount < 3, let tap,
+               AXIsProcessTrusted(), enableTapIfRunning(tap) {
+                os_log("Dockmal: event tap timed out; gesture reset and tap reenabled")
+            } else if let loop = workerRunLoop {
+                CFRunLoopStop(loop)
             }
             return Unmanaged.passUnretained(event)
         }

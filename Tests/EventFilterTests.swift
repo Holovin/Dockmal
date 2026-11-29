@@ -9,6 +9,7 @@ private final class RoutingFixture {
     var lookupCount = 0
     var feedbackJobs: [() -> Void] = []
     var feedbackEvents: [String] = []
+    var statuses: [FilterStatus] = []
     var frame: CGRect?
 
     lazy var filter = EventFilter(highlightSnapshot: { nil }, feedback: { [weak self] event in
@@ -30,7 +31,8 @@ private final class RoutingFixture {
             guard let self else { return nil }
             self.copiedTypes.append(event.type)
             return self.failCopyTypes.contains(event.type) ? nil : event.copy()
-        }, scheduleFeedback: { [weak self] job in self?.feedbackJobs.append(job) }, report: { _ in })
+        }, scheduleFeedback: { [weak self] job in self?.feedbackJobs.append(job) },
+        report: { [weak self] in self?.statuses.append($0) })
 
     init() {
         filter.configure(dockPID: 100, interval: 0.5, mode: .appsNotRunning)
@@ -76,8 +78,41 @@ struct EventFilterTests {
         if selected == nil || selected == "drag" { testDragCopyFailure() }
         if selected == nil || selected == "normal" { testNormalRouting() }
         if selected == nil || selected == "transitions" { testTransitions() }
+        if selected == nil || selected == "status" { testTerminalStatus() }
         if selected == nil || selected == "feedback" { testFeedbackTraffic() }
         print("Passed \(assertions) offline event-routing assertions.")
+    }
+
+    private static func testTerminalStatus() {
+        let failed = RoutingFixture()
+        let stopped = RoutingFixture()
+        let lateStop = RoutingFixture()
+        let startup = RoutingFixture()
+        stopped.filter.stop()
+        for fixture in [failed, stopped, lateStop] {
+            fixture.filter.runSession {
+                let mouse = event(.leftMouseDown, at: 1)
+                for kind in [CGEventType.tapDisabledByTimeout, .tapDisabledByUserInput] {
+                    _ = fixture.filter.route(type: kind, event: mouse) { _ in fatalError("unexpected replay") }
+                }
+                return "tap disabled"
+            }
+        }
+        lateStop.filter.stop()
+        startup.filter.runSession { "tap creation failed" }
+
+        // Flush all queued reports, including any duplicate sent by route().
+        var delivered = false
+        DispatchQueue.main.async { delivered = true }
+        let deadline = Date(timeIntervalSinceNow: 2)
+        while !delivered && Date() < deadline {
+            _ = RunLoop.main.run(mode: .default, before: deadline)
+        }
+        expect(delivered, true, "main queue must deliver terminal reports")
+        expect(failed.statuses, [.failed("tap disabled")], "disabled tap reports one failure")
+        expect(stopped.statuses, [.stopped], "disabled tap during stop reports only stopped")
+        expect(lateStop.statuses, [.stopped], "stop before main queue delivery supersedes failure")
+        expect(startup.statuses, [.failed("tap creation failed")], "report the startup failure reason")
     }
 
     private static func testTransitions() {

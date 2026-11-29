@@ -133,7 +133,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             case .failed(let message):
                 self.highlight.hide()
                 self.filter = nil
-                self.showStatus(message, ready: false)
+                if self.filterEnabled && !self.suspended {
+                    self.showStatus(message, ready: false)
+                }
             }
         }
         filter = next

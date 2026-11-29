@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.0.14
+
+- Report one final filter status after the event tap closes. Keep the menu status when filtering is disabled or the session is suspended.
+- Hammerspoon 0.2.2: swallow the rest of a captured press when filtering is disabled or a drag cannot be copied.
+- Check the bundled version in CI and test failures during compilation and assembly of the universal executable.
+
 ## 0.0.13
 
 - Build a universal app (Apple Silicon and Intel).

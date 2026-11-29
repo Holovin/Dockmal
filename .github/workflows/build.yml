@@ -23,6 +23,16 @@ jobs:
       - name: Test and build the app
         run: bash build.sh
 
+      - name: Check the bundled app version
+        shell: bash
+        run: |
+          VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Info.plist)"
+          reported="$(build/Dockmal.app/Contents/MacOS/Dockmal --check | sed -n '1p')"
+          if [[ "$reported" != "Dockmal $VERSION" ]]; then
+            echo "Expected Dockmal $VERSION, got '$reported'." >&2
+            exit 1
+          fi
+
       - name: Run packaging tests
         run: bash Tests/build-script-tests.sh
 

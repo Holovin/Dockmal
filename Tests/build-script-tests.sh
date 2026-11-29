@@ -25,19 +25,45 @@ xcrun clang -Wall -Wextra -Werror -DDOCKMAL_PUBLICATION_TESTING \
 cat > "$fake_bin/xcrun" <<'FAKE'
 #!/bin/bash
 set -euo pipefail
-if [[ "$1" == lipo && "$*" == *-verify_arch* ]]; then exit 0; fi
+tool="$1"
+shift
+if [[ "$tool" == lipo ]]; then
+    if [[ "$1" == -create ]]; then
+        [[ "$#" -eq 5 && "$4" == -output ]]
+        [[ "${FAKE_BUILD_FAILURE:-}" != merge ]] || exit 74
+        # Each mock compiler output contains its actual target architecture.
+        cat "$2" "$3" > "$5"
+        chmod +x "$5"
+    else
+        [[ "$#" -eq 4 && "$2" == -verify_arch && -x "$1" ]]
+        [[ "${FAKE_BUILD_FAILURE:-}" != verify_arch ]] || exit 75
+        [[ "$3 $4" == "arm64 x86_64" || "$3 $4" == "x86_64 arm64" ]]
+        for arch in "$3" "$4"; do grep -Fxq "$arch" "$1"; done
+    fi
+    exit 0
+fi
 output=
+target=
 while [[ "$#" -gt 0 ]]; do
-    if [[ "$1" == -o || "$1" == -output ]]; then output="$2"; break; fi
+    case "$1" in
+        -o) output="$2"; shift ;;
+        -target) target="$2"; shift ;;
+    esac
     shift
 done
 [[ -n "$output" ]] || exit 90
-if [[ "$output" == */tests/publish ]]; then
+if [[ "$tool" == clang && "$output" == */tests/publish ]]; then
     cp "$PUBLISH_TEST_TOOL" "$output"
     exit 0
 fi
-if [[ "${FAKE_BUILD_FAILURE:-}" == compile && "$output" == */Contents/MacOS/Dockmal ]]; then
-    exit 71
+[[ "$tool" == swiftc ]]
+if [[ -n "$target" ]]; then
+    arch="${target%%-*}"
+    [[ "$arch" == arm64 || "$arch" == x86_64 ]]
+    [[ "$output" == */Dockmal-"$arch" ]]
+    [[ "${FAKE_BUILD_FAILURE:-}" != "compile-$arch" ]] || exit 71
+    printf '%s\n' "$arch" > "$output"
+    exit 0
 fi
 mkdir -p "$(dirname "$output")"
 printf '#!/bin/bash\nexit 0\n' > "$output"
@@ -130,7 +156,7 @@ check_no_staging
 check_no_lock
 pass
 
-for failure in compile sign verify; do
+for failure in compile-arm64 compile-x86_64 merge verify_arch sign verify; do
     for existing in present absent; do
         new_case "${failure}_failure_with_${existing}_output"
         if [[ "$existing" == present ]]; then seed_old_bundle; fi

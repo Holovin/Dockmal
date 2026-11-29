@@ -1,4 +1,4 @@
--- Dock Double Click for Hammerspoon 1.1.x / Lua 5.4. Version 0.2.1.
+-- Dock Double Click for Hammerspoon 1.1.x / Lua 5.4. Version 0.2.2.
 --
 -- Copy this file to ~/.hammerspoon/dock_double_click.lua and load it once:
 --   dofile(hs.configdir .. "/dock_double_click.lua")
@@ -184,6 +184,11 @@ local function normalize(event)
     return event
 end
 
+local function copyEvent(event)
+    local ok, copy = pcall(event.copy, event)
+    if ok then return copy end
+end
+
 local function handle(event)
     if event:getProperty(P.eventSourceUserData) == REPLAY_TAG then return false end
     local kind = event:getType()
@@ -200,6 +205,7 @@ local function handle(event)
         if not M.enabled then M.tap:stop() end
         if not current then return false end
         if current.pass then normalize(event); return false end
+        if current.suppressOnly then return true end
         local now = eventSeconds(event)
         if M.enabled and not current.cancelled and not modified(event)
             and now >= current.time and now - current.time <= current.interval
@@ -214,12 +220,18 @@ local function handle(event)
     if kind == T.leftMouseDragged then
         if not pressed then return false end
         if pressed.pass then normalize(event); return false end
+        if pressed.suppressOnly then return true end
         if distanceSquared(pressed.point, event:location()) <= M.config.dragThreshold^2 then
             return true
         end
         pending = nil
-        local savedDown = normalize(pressed.down:copy())
-        local drag = normalize(event:copy())
+        local savedDown, drag = pressed.down, copyEvent(event)
+        if not savedDown or not drag then
+            pressed = { suppressOnly = true }
+            return true
+        end
+        normalize(savedDown)
+        normalize(drag)
         savedDown:setProperty(P.eventSourceUserData, REPLAY_TAG)
         drag:setProperty(P.eventSourceUserData, REPLAY_TAG)
         savedDown:timestamp(math.max(0, event:timestamp() - 1))
@@ -258,7 +270,9 @@ local function handle(event)
         normalize(event)
         return false
     end
-    pressed = { item = item, point = point, time = now, interval = interval, down = event:copy() }
+    local down = copyEvent(event)
+    if not down then return false end
+    pressed = { item = item, point = point, time = now, interval = interval, down = down }
     M.stats.blocked = M.stats.blocked + 1
     log("Blocked first click: " .. (item.key or "Dock app"))
     return true
@@ -312,6 +326,7 @@ function M.setEnabled(value)
     end
     cancelPending()
     -- Finish an already captured down/up pair before removing the filter.
+    if pressed and not pressed.pass then pressed = { suppressOnly = true } end
     if not pressed then M.tap:stop() end
     updateUI()
     return true
